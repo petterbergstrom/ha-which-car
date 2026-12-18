@@ -127,10 +127,13 @@ SENSORS: list[WhichCarSensorDescription] = [
         suggested_display_precision=2,
         value_fn=lambda d: d["diesel_price"],
         attrs_fn=lambda d: {
+            "source": d["diesel_source"],
             "week_of": d["diesel_week"],
             "eur_per_litre": d["diesel_eur"],
+            "age_days": d["diesel_age_days"],
+            "stale": d["diesel_stale"],
             "eur_sek": round(d["eur_sek"], 4),
-            "attribution": "European Commission Weekly Oil Bulletin (CC BY 4.0) via fuel-prices.eu",
+            "attribution": "European Commission Weekly Oil Bulletin (CC BY 4.0)",
         },
     ),
     WhichCarSensorDescription(

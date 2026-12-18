@@ -13,6 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfSpeed, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -25,9 +26,12 @@ from .const import (
     CONF_NORDPOOL_ENTRY,
     CONF_WEATHER,
     DEFAULTS,
-    DIESEL_URL,
+    DIESEL_MAX_AGE_DAYS,
+    DIESEL_PAGE_URL,
+    DIESEL_XLSX_URL,
     DOMAIN,
     FALLBACK_EUR_SEK,
+    OPT_DIESEL_PRICE_ENTITY,
     OPT_FAST_PRICE_ENTITY,
     OPT_PRICE_PLAN,
     PLAN_MONTHLY,
@@ -37,6 +41,7 @@ from .const import (
     USER_AGENT,
 )
 from .model import SPEED, Settings, Slot, Weather, all_in_price, calc_trip
+from .oil_bulletin import find_xlsx_link, parse_diesel
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +49,8 @@ SNOW_CONDITIONS = {"snowy", "snowy-rainy"}
 RAIN_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail"}
 BACKFILL_PER_UPDATE = 8
 DIESEL_REFRESH = timedelta(hours=6)
+DIESEL_RETRY = timedelta(hours=1)
+ISSUE_DIESEL_STALE = "diesel_price_stale"
 
 
 class WhichCarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -65,6 +72,7 @@ class WhichCarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._slots: dict[date, list[Slot]] = {}
         self._exr_day: date | None = None
         self._diesel_at: datetime | None = None
+        self._diesel_failing = False
         self._dirty = False
         self._price_error: str | None = None
 
@@ -192,23 +200,74 @@ class WhichCarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     # ---------- diesel ----------
 
+    async def _fetch_bulletin(self) -> tuple[date, float]:
+        """Date and Swedish diesel price (EUR/L) from the latest Weekly Oil Bulletin."""
+        session = async_get_clientsession(self.hass)
+        headers = {"User-Agent": USER_AGENT}
+        url = DIESEL_XLSX_URL
+        try:
+            async with asyncio.timeout(20):
+                resp = await session.get(DIESEL_PAGE_URL, headers=headers)
+                resp.raise_for_status()
+                url = find_xlsx_link(await resp.text(), DIESEL_PAGE_URL) or url
+        except Exception as err:  # noqa: BLE001 - the known file link still works
+            _LOGGER.debug("Could not read the Oil Bulletin page, using the known link: %s", err)
+        async with asyncio.timeout(30):
+            resp = await session.get(url, headers=headers)
+            resp.raise_for_status()
+            data = await resp.read()
+        return await self.hass.async_add_executor_job(parse_diesel, data)
+
     async def _update_diesel(self, now: datetime) -> dict[str, Any] | None:
+        """Latest fetched diesel price; the last known one is kept when fetching fails."""
         if self._diesel_at is None or now - self._diesel_at > DIESEL_REFRESH:
-            session = async_get_clientsession(self.hass)
             try:
-                async with asyncio.timeout(20):
-                    resp = await session.get(DIESEL_URL, headers={"User-Agent": USER_AGENT})
-                    resp.raise_for_status()
-                    body = await resp.json(content_type=None)
-                for label, value in zip(reversed(body["labels"]), reversed(body["diesel"])):
-                    if value and float(value) > 0:
-                        self._saved["diesel"] = {"eur": float(value), "week": str(label)}
-                        self._diesel_at = now
-                        self._dirty = True
-                        break
+                day, eur = await self._fetch_bulletin()
             except Exception as err:  # noqa: BLE001 - keep the last known price
-                _LOGGER.warning("Could not fetch the diesel price: %s", err)
+                log = _LOGGER.debug if self._diesel_failing else _LOGGER.warning
+                log("Could not fetch the diesel price from the Weekly Oil Bulletin: %s", err)
+                self._diesel_failing = True
+                self._diesel_at = now - DIESEL_REFRESH + DIESEL_RETRY
+            else:
+                if self._diesel_failing:
+                    _LOGGER.info("Fetching the diesel price works again")
+                self._diesel_failing = False
+                self._diesel_at = now
+                fresh = {"eur": eur, "week": day.isoformat()}
+                if self._saved.get("diesel") != fresh:
+                    self._saved["diesel"] = fresh
+                    self._dirty = True
         return self._saved.get("diesel")
+
+    def _diesel_from_entity(self) -> float | None:
+        """Diesel price in SEK/L from the optional sensor, if usable."""
+        found = self._entity_number(OPT_DIESEL_PRICE_ENTITY)
+        if found is None:
+            return None
+        price, unit = found
+        if unit.lower().startswith("öre"):
+            price /= 100
+        return price if 5 <= price <= 60 else None
+
+    def _diesel_age_days(self, diesel: dict[str, Any] | None, now: datetime) -> int | None:
+        try:
+            return (now.date() - date.fromisoformat(str(diesel["week"])[:10])).days  # type: ignore[index]
+        except (TypeError, KeyError, ValueError):
+            return None
+
+    def _update_stale_issue(self, stale: bool, week: str | None) -> None:
+        if stale:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                ISSUE_DIESEL_STALE,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_DIESEL_STALE,
+                translation_placeholders={"week": week or "unknown"},
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_DIESEL_STALE)
 
     # ---------- weather ----------
 
@@ -327,9 +386,18 @@ class WhichCarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         exr = await self._update_exchange_rate(now, slots)
 
         diesel = await self._update_diesel(now)
-        if diesel is None:
+        entity_price = self._diesel_from_entity()
+        if entity_price is not None:
+            diesel_price, diesel_source = entity_price, "entity"
+        elif diesel is not None:
+            diesel_price, diesel_source = diesel["eur"] * exr, "oil_bulletin"
+        else:
             raise UpdateFailed("No diesel price available yet")
-        diesel_price = diesel["eur"] * exr
+        diesel_age = self._diesel_age_days(diesel, now)
+        diesel_stale = diesel_source == "oil_bulletin" and (
+            diesel_age is None or diesel_age > DIESEL_MAX_AGE_DAYS
+        )
+        self._update_stale_issue(diesel_stale, diesel["week"] if diesel else None)
 
         state, forecast = await self._update_weather()
         if state is None:
@@ -339,8 +407,11 @@ class WhichCarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         battery = self._battery_pct()
         data: dict[str, Any] = {
             "diesel_price": diesel_price,
-            "diesel_week": diesel["week"],
-            "diesel_eur": diesel["eur"],
+            "diesel_source": diesel_source,
+            "diesel_week": diesel["week"] if diesel else None,
+            "diesel_eur": diesel["eur"] if diesel else None,
+            "diesel_age_days": diesel_age,
+            "diesel_stale": diesel_stale,
             "eur_sek": exr,
             "battery_pct": battery,
             "fast_price": fast_price,

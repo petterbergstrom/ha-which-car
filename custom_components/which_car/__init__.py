@@ -6,9 +6,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers import issue_registry as ir
 
-from .const import CONF_NORDPOOL_ENTRY
-from .coordinator import WhichCarCoordinator
+from .const import CONF_NORDPOOL_ENTRY, DOMAIN
+from .coordinator import ISSUE_DIESEL_STALE, WhichCarCoordinator
 
 PLATFORMS = [Platform.SENSOR, Platform.NUMBER]
 
@@ -33,3 +34,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: WhichCarConfigEntry) -> 
 async def async_unload_entry(hass: HomeAssistant, entry: WhichCarConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: WhichCarConfigEntry) -> None:
+    """Remove the repair issue this integration may have raised."""
+    ir.async_delete_issue(hass, DOMAIN, ISSUE_DIESEL_STALE)
