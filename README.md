@@ -10,7 +10,7 @@ A Home Assistant integration that tells you which of two cars is cheaper to driv
 | Weather | [Met.no](https://www.home-assistant.io/integrations/met) | Built in. Its hourly forecast gives the temperature for your departure time. |
 | EX40 charge level | [Volvo](https://www.home-assistant.io/integrations/volvo) | Optional. Without it, a fixed charge level from the settings is used. |
 
-The diesel price needs no setup. The integration fetches the Swedish weekly average itself.
+The diesel price needs no setup. The integration fetches the Swedish weekly average itself. If you have a sensor with the price you actually pay, you can pick it under Configure and it is used instead.
 
 ## Install
 
@@ -33,7 +33,7 @@ For each trip type (short and long):
 
 Shared:
 
-- **Diesel price** in SEK/L, with the bulletin week as an attribute.
+- **Diesel price** in SEK/L. Attributes: `source` (`oil_bulletin` or `entity`), the bulletin week (`week_of`), its age in days (`age_days`) and `stale`. When the bulletin price is more than 21 days old, a repair issue appears under Settings → Repairs.
 - **Home electricity price** in SEK/kWh, all fees included.
 - **Public charging price** in SEK/kWh, the fast charging price the trip costs use.
 - **Short trip distance**, **Long trip distance** and **Leaving in** (hours from now), which you can change from a dashboard.
@@ -59,6 +59,7 @@ The fee defaults follow Lerum Energi's published 2026 prices.
 | EX40 usable battery | 79 kWh | The larger battery pack |
 | EX40 charge level when leaving / lowest accepted | 90% / 10% | |
 | Passat, mixed roads / motorway, warm engine | 6.0 / 5.4 L/100 km | Estimate |
+| Diesel price from a sensor | none | Optional. Any sensor with a price in SEK/L or öre/L. Replaces the fetched weekly average while it has a valid value |
 
 ### About the electricity contract
 
@@ -137,7 +138,7 @@ actions:
 ## Data sources
 
 - Spot prices: Nord Pool, through the Home Assistant Nord Pool integration.
-- Diesel: European Commission Weekly Oil Bulletin (CC BY 4.0), via [fuel-prices.eu](https://www.fuel-prices.eu/Sweden/sv). It is a national average published weekly and converted from EUR with the exchange rate implied by Nord Pool's SEK and EUR prices.
+- Diesel: [European Commission Weekly Oil Bulletin](https://energy.ec.europa.eu/data-and-analysis/weekly-oil-bulletin_en) (CC BY 4.0), the "prices with taxes" spreadsheet, fetched every 6 hours. It is a national average published weekly and converted from EUR with the exchange rate implied by Nord Pool's SEK and EUR prices. Until version 0.5 it came via fuel-prices.eu, which stopped allowing outside requests in late 2026.
 - Weather: MET Norway, through the Home Assistant Met.no integration.
 
 ## Development

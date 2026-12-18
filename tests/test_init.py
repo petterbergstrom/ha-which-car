@@ -1,6 +1,6 @@
 """End-to-end test against Home Assistant with faked Nord Pool, weather and diesel sources."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.diagnostics import (
@@ -11,15 +11,31 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
-from custom_components.which_car.const import DEFAULTS, DIESEL_URL, DOMAIN, OPT_PRICE_PLAN, PLAN_CHEAPEST
+from custom_components.which_car.const import (
+    DEFAULTS,
+    DIESEL_PAGE_URL,
+    DIESEL_XLSX_URL,
+    DOMAIN,
+    OPT_PRICE_PLAN,
+    PLAN_CHEAPEST,
+)
+
+from .bulletin import PAGE_HTML, XLSX_URL, bulletin_xlsx
 
 WEATHER = "weather.forecast_home"
 DATA = {"nordpool_entry": "np1", "area": "SE3", "weather_entity": WEATHER}
+DIESEL_EUR = 1.9584643  # EUR/L in the fake bulletin
+STALE_ISSUE = "diesel_price_stale"
 
 
-def fake_sources(hass: HomeAssistant, aioclient_mock, calls: list) -> None:
+def days_ago(n: int) -> date:
+    return dt_util.now().date() - timedelta(days=n)
+
+
+def fake_sources(hass: HomeAssistant, aioclient_mock, calls: list, diesel_day: date | None = None) -> None:
     if hass.config_entries.async_get_entry("np1") is None:
         MockConfigEntry(domain="nordpool", entry_id="np1").add_to_hass(hass)
 
@@ -61,15 +77,13 @@ def fake_sources(hass: HomeAssistant, aioclient_mock, calls: list) -> None:
     hass.states.async_set(
         WEATHER, "cloudy", {"temperature": -5.0, "temperature_unit": "°C", "wind_speed": 18.0, "wind_speed_unit": "km/h"}
     )
-    aioclient_mock.get(
-        DIESEL_URL,
-        json={"cc": "SE", "labels": ["2026-10-26", "2026-11-02", "2026-11-09"], "e95": [1.5, 1.5, 0], "diesel": [2.037, 2.061, 0]},
-    )
+    aioclient_mock.get(DIESEL_PAGE_URL, text=PAGE_HTML)
+    aioclient_mock.get(XLSX_URL, content=bulletin_xlsx(diesel_day or days_ago(4)))
 
 
-async def setup(hass, aioclient_mock, options=None, data=None):
+async def setup(hass, aioclient_mock, options=None, data=None, diesel_day=None):
     calls: list = []
-    fake_sources(hass, aioclient_mock, calls)
+    fake_sources(hass, aioclient_mock, calls, diesel_day)
     entry = MockConfigEntry(domain=DOMAIN, data=data or DATA, options={**DEFAULTS, **(options or {})})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -81,8 +95,12 @@ async def test_sensors(hass: HomeAssistant, aioclient_mock) -> None:
     entry, calls = await setup(hass, aioclient_mock)
 
     diesel = hass.states.get("sensor.which_car_today_diesel_price")
-    assert abs(float(diesel.state) - 2.061 * 11) < 0.01  # EUR price times the derived exchange rate
-    assert diesel.attributes["week_of"] == "2026-11-02"
+    assert abs(float(diesel.state) - DIESEL_EUR * 11) < 0.01  # EUR price times the derived exchange rate
+    assert diesel.attributes["week_of"] == days_ago(4).isoformat()
+    assert diesel.attributes["source"] == "oil_bulletin"
+    assert diesel.attributes["age_days"] == 4
+    assert diesel.attributes["stale"] is False
+    assert ir.async_get(hass).async_get_issue(DOMAIN, STALE_ISSUE) is None
 
     assert hass.states.get("sensor.which_car_today_short_trip_recommendation").state == "ex40"
     rec = hass.states.get("sensor.which_car_today_long_trip_recommendation")
@@ -148,6 +166,7 @@ async def test_config_flow(hass: HomeAssistant, aioclient_mock) -> None:
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
+    assert "diesel_price_entity" in result["data_schema"].schema
     result = await hass.config_entries.options.async_configure(result["flow_id"], {**DEFAULTS, "markup_ore": 5.0})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
@@ -232,3 +251,79 @@ async def test_diagnostics(hass: HomeAssistant, aioclient_mock, hass_client) -> 
     assert diag["nordpool_entry_exists"] is True
     assert diag["result"]["long"]["recommendation"] == "ex40"
     assert "daily_avg" in diag["cache"]
+
+
+async def test_diesel_price_from_entity(hass: HomeAssistant, aioclient_mock) -> None:
+    hass.states.async_set("sensor.diesel", "18.90", {"unit_of_measurement": "SEK/L"})
+    entry, _ = await setup(hass, aioclient_mock, options={"diesel_price_entity": "sensor.diesel"})
+    coordinator = entry.runtime_data
+
+    diesel = hass.states.get("sensor.which_car_today_diesel_price")
+    assert float(diesel.state) == 18.9
+    assert diesel.attributes["source"] == "entity"
+    assert diesel.attributes["week_of"] == days_ago(4).isoformat()  # the bulletin is still fetched
+    assert coordinator.data["long"].diesel_price == 18.9
+
+    hass.states.async_set("sensor.diesel", "1990", {"unit_of_measurement": "öre/L"})
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get("sensor.which_car_today_diesel_price").state) == 19.9
+
+    # An unusable entity value falls back to the bulletin.
+    hass.states.async_set("sensor.diesel", "unavailable")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    diesel = hass.states.get("sensor.which_car_today_diesel_price")
+    assert abs(float(diesel.state) - DIESEL_EUR * 11) < 0.01
+    assert diesel.attributes["source"] == "oil_bulletin"
+
+
+async def test_stale_diesel_price_raises_issue(hass: HomeAssistant, aioclient_mock) -> None:
+    hass.states.async_set("sensor.diesel", "unavailable")
+    entry, _ = await setup(
+        hass, aioclient_mock, options={"diesel_price_entity": "sensor.diesel"}, diesel_day=days_ago(30)
+    )
+    diesel = hass.states.get("sensor.which_car_today_diesel_price")
+    assert diesel.attributes["stale"] is True
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, STALE_ISSUE)
+    assert issue is not None and issue.translation_placeholders == {"week": days_ago(30).isoformat()}
+
+    # A usable diesel price sensor means the old bulletin price no longer matters.
+    hass.states.async_set("sensor.diesel", "19.0", {"unit_of_measurement": "SEK/L"})
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.which_car_today_diesel_price").attributes["stale"] is False
+    assert ir.async_get(hass).async_get_issue(DOMAIN, STALE_ISSUE) is None
+
+    # Removing the integration removes the issue too.
+    hass.states.async_set("sensor.diesel", "unavailable")
+    await entry.runtime_data.async_refresh()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, STALE_ISSUE) is not None
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, STALE_ISSUE) is None
+
+
+async def test_bulletin_page_down_uses_known_link(hass: HomeAssistant, aioclient_mock) -> None:
+    aioclient_mock.get(DIESEL_PAGE_URL, status=503)
+    aioclient_mock.get(DIESEL_XLSX_URL, content=bulletin_xlsx(days_ago(2), 1800))
+    await setup(hass, aioclient_mock)
+    diesel = hass.states.get("sensor.which_car_today_diesel_price")
+    assert abs(float(diesel.state) - 1.8 * 11) < 0.01
+
+
+async def test_no_diesel_price(hass: HomeAssistant, aioclient_mock) -> None:
+    aioclient_mock.get(DIESEL_PAGE_URL, status=503)
+    aioclient_mock.get(DIESEL_XLSX_URL, status=404)
+    fake_sources(hass, aioclient_mock, [])
+    entry = MockConfigEntry(domain=DOMAIN, data=DATA, options=dict(DEFAULTS))
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert "No diesel price" in entry.reason
+
+    # A diesel price sensor is enough on its own.
+    hass.states.async_set("sensor.diesel", "19.0", {"unit_of_measurement": "SEK/L"})
+    hass.config_entries.async_update_entry(entry, options={**DEFAULTS, "diesel_price_entity": "sensor.diesel"})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("sensor.which_car_today_diesel_price").attributes["source"] == "entity"

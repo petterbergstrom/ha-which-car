@@ -57,14 +57,22 @@
           "start_pct": "EX40 charge level when leaving",
           "reserve_pct": "EX40 lowest charge level you accept",
           "diesel_short": "Passat, mixed roads, warm engine",
-          "diesel_long": "Passat, motorway, warm engine"
+          "diesel_long": "Passat, motorway, warm engine",
+          "diesel_price_entity": "Diesel price from a sensor"
         },
         "data_description": {
           "price_plan": "Monthly price is billed at the month's average, so the hour you charge does not matter. Quarter-hour price follows the spot price.",
           "start_pct": "Ignored when a battery sensor is connected.",
-          "fast_price_entity": "Optional. A sensor with a price in SEK/kWh (or öre/kWh). When it has a valid value, it replaces the fixed fast charging price."
+          "fast_price_entity": "Optional. A sensor with a price in SEK/kWh (or öre/kWh). When it has a valid value, it replaces the fixed fast charging price.",
+          "diesel_price_entity": "Optional. A sensor with a price in SEK/L (or öre/L). When it has a valid value, it replaces the Swedish weekly average from the EU Weekly Oil Bulletin."
         }
       }
+    }
+  },
+  "issues": {
+    "diesel_price_stale": {
+      "title": "Diesel price is out of date",
+      "description": "The newest diesel price Which car today has is from the week of {week}. The EU Weekly Oil Bulletin could not be fetched or has not been updated, so trip costs use an old price. Check the Home Assistant log for errors from which_car, or pick a diesel price sensor under Configure."
     }
   },
   "selector": {

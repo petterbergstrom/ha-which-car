@@ -33,6 +33,8 @@ OPT_DIESEL_SHORT = "diesel_short"
 OPT_DIESEL_LONG = "diesel_long"
 # Optional entity that overrides a fixed setting. Kept out of DEFAULTS and Settings.
 OPT_FAST_PRICE_ENTITY = "fast_price_entity"
+# Optional entity that replaces the fetched diesel price (SEK/L).
+OPT_DIESEL_PRICE_ENTITY = "diesel_price_entity"
 
 # Fee defaults follow Lerum Energi, 2026:
 #   grid transfer fee (enkeltariff) 31.16 ore/kWh excl. VAT = 38.95 incl. VAT
@@ -61,6 +63,14 @@ TRIP_SHORT = "short"
 TRIP_LONG = "long"
 TRIP_DEFAULTS = {"short_km": 20.0, "long_km": 300.0, "leave_in_h": 0.0}
 
-DIESEL_URL = "https://www.fuel-prices.eu/lang/api/country-history.php?cc=SE"
-USER_AGENT = "ha-which-car/0.4 (+https://github.com/petterbergstrom/ha-which-car)"
+# European Commission Weekly Oil Bulletin. The page links the current spreadsheet;
+# DIESEL_XLSX_URL is the link it had in Dec 2026, used if the page cannot be read.
+DIESEL_PAGE_URL = "https://energy.ec.europa.eu/data-and-analysis/weekly-oil-bulletin_en"
+DIESEL_XLSX_URL = (
+    "https://energy.ec.europa.eu/document/download/264c2d0f-f161-4ea3-a777-78faae59bea0_en"
+    "?filename=Weekly%20Oil%20Bulletin%20Weekly%20prices%20with%20Taxes%20-%202026-09-21.xlsx"
+)
+# A fetched diesel price older than this raises a repair issue.
+DIESEL_MAX_AGE_DAYS = 21
+USER_AGENT = "ha-which-car/0.5 (+https://github.com/petterbergstrom/ha-which-car)"
 FALLBACK_EUR_SEK = 11.0

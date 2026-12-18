@@ -28,6 +28,7 @@ from .const import (
     OPT_CHARGE_LOSS,
     OPT_CHARGER_KW,
     OPT_DIESEL_LONG,
+    OPT_DIESEL_PRICE_ENTITY,
     OPT_DIESEL_SHORT,
     OPT_EV_LONG,
     OPT_EV_SHORT,
@@ -70,9 +71,14 @@ NUMBER_FIELDS: dict[str, sel.NumberSelector] = {
 }
 
 
-# Optional entities shown right after the fixed setting they replace.
+# Optional entities, each shown right after the setting it belongs with. The diesel
+# price has no fixed setting (it is fetched), so its sensor follows the Passat figures.
 ENTITY_FIELDS: dict[str, tuple[str, sel.EntitySelector]] = {
     OPT_FAST_PRICE: (OPT_FAST_PRICE_ENTITY, sel.EntitySelector(sel.EntitySelectorConfig(domain="sensor"))),
+    OPT_DIESEL_LONG: (
+        OPT_DIESEL_PRICE_ENTITY,
+        sel.EntitySelector(sel.EntitySelectorConfig(domain="sensor")),
+    ),
 }
 
 
